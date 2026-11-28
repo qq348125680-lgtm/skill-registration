@@ -9,8 +9,8 @@ function attachment5Row(d){return [d.name,1,d.id,d.gender==='男'?'1':'2',Number
 
 // Standards-based OOXML fallback; never disguise XLSX as legacy XLS.
 const A5_HEADERS=['姓名','证件类型','证件号码','性别','出生日期','民族','文化程度','户籍省','户籍市','所在省','所在市','联系电话','入学时间','毕业时间','所在院系','所学专业','邮箱'];
-async function build5Fallback(){
- const data=participants(); validateBatch(data);
+async function build5Fallback(data=participants()){
+ validateBatch(data);
  const sheets=[['报名信息',[['职业技能等级认定报名信息汇总表（核对稿）'],A5_HEADERS,...data.map(r=>attachment5Row(r.data))]],['编码字典',[['类型','名称','编码'],['证件类型','居民身份证','1'],['性别','男','1'],['性别','女','2'],...Object.entries(SKILL_DICT.nation).map(([n,c])=>['民族',n,c]),...Object.entries(SKILL_DICT.education).map(([n,c])=>['文化程度',n,c])]]];
  const z=new JSZip(), ns='http://schemas.openxmlformats.org/spreadsheetml/2006/main', rel='http://schemas.openxmlformats.org/officeDocument/2006/relationships', pkg='http://schemas.openxmlformats.org/package/2006/relationships';
  z.file('[Content_Types].xml',`<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${sheets.map((_,i)=>`<Override PartName="/xl/worksheets/sheet${i+1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}</Types>`);
@@ -20,13 +20,13 @@ async function build5Fallback(){
  sheets.forEach(([name,rows],i)=>{const cols=i===0?'<cols>'+A5_HEADERS.map((_,j)=>`<col min="${j+1}" max="${j+1}" width="${[2,11,14,15,16].includes(j)?25:16}" customWidth="1"/>`).join('')+'</cols>':'';z.file(`xl/worksheets/sheet${i+1}.xml`,`<worksheet xmlns="${ns}">${cols}<sheetData>${rows.map((r,j)=>`<row r="${j+1}">${r.map((v,k)=>`<c r="${String.fromCharCode(65+k)}${j+1}" t="inlineStr"><is><t xml:space="preserve">${xmlEscape(v)}</t></is></c>`).join('')}</row>`).join('')}</sheetData>${i===0?'<mergeCells count="1"><mergeCell ref="A1:Q1"/></mergeCells>':''}</worksheet>`)});
  return z.generateAsync({type:'uint8array',compression:'DEFLATE'});
 }
-async function attachment5File(){
- const fallback=async()=>({name:'附件5报名信息汇总表_备用核对稿.xlsx',bytes:await build5Fallback(),mime:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+async function attachment5File(selected=participants()){
+ const fallback=async()=>({name:'附件5报名信息汇总表_备用核对稿.xlsx',bytes:await build5Fallback(selected),mime:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
  if(typeof XLSX==='undefined')return fallback();
  const response=await fetch('templates/attachment5.xls',{method:'HEAD',cache:'no-store'});
  if(response.status===404)return fallback();
  if(!response.ok)throw Error('附件5模板访问失败，请检查网络或联系班主任');
- return {name:'附件5报名信息汇总表_编码待核对.xls',bytes:await build5(),mime:'application/vnd.ms-excel'};
+ return {name:'附件5报名信息汇总表_编码待核对.xls',bytes:await build5(selected),mime:'application/vnd.ms-excel'};
 }
 
 async function downloadMaterialCategory(kind){
@@ -42,4 +42,31 @@ async function downloadMaterialCategory(kind){
  }
  const names={assessment:'附件3考评表',waiver:'附件4告知书',photos:'电子证件照'};
  download(await z.generateAsync({type:'blob'}),names[kind]+'_'+filePart(member.class_name)+'.zip');
+}
+
+async function personalMaterial(r,kind){
+ if(member.role!=='teacher'||!['approved','locked'].includes(r.status))throw Error('请先审核通过再导出材料');
+ validateReview(r);
+ const d=r.data,n=filePart(d.name),word='application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+ if(d.choice==='参加考试'){
+  if(kind==='2'){const values={className:d.className,classSize:roster.length,count:1,total:''};for(const [k,v] of Object.entries({...d,seq:1,fee:''}))values[k+'1']=v;return {name:'附件2_个人申报汇总_'+n+'.docx',bytes:await fillWord(2,values),mime:word};}
+  if(kind==='3')return {name:'附件3_考评表_'+n+'.docx',bytes:await fillWord(3,{...d,birth:chineseDate(d.birth),enroll:chineseDate(d.enroll,false)},d.photo),mime:word};
+  if(kind==='5'){const file=await attachment5File([r]);return {...file,name:file.name.replace(/(\.[^.]+)$/,'_'+n+'$1')};}
+  if(kind==='photo')return {name:d.id+'.jpg',bytes:Uint8Array.from(atob(d.photo.split(',')[1]),x=>x.charCodeAt(0)),mime:'image/jpeg'};
+ }else if(d.choice==='自愿放弃'&&kind==='4')return {name:'附件4_告知书_'+n+'.docx',bytes:await fillWord(4,d),mime:word};
+ else if(d.choice==='已有证书免申报'&&kind==='record')return {name:'免申报核对_'+n+'.txt',bytes:new TextEncoder().encode('姓名：'+d.name+'\n班级：'+d.className+'\n学籍号：'+d.studentNo+'\n原工种：'+(d.oldJob||'')+'\n原等级：'+(d.oldLevel||'')+'\n原证书：'+(d.oldCert||'')+'\n仅供内部核对。'),mime:'text/plain;charset=utf-8'};
+ throw Error('该报名意向不适用此附件');
+}
+function personalKinds(d){return d.choice==='参加考试'?['2','3','5','photo']:d.choice==='自愿放弃'?['4']:d.choice==='已有证书免申报'?['record']:[];}
+async function downloadPersonalMaterial(r,kind){
+ // Re-read to avoid exporting a record that has since been returned or edited.
+ const fresh=await check(db.from('skill_forms').select('*').eq('uid',r.uid).single());
+ if(fresh.updated_at!==r.updated_at)throw Error('报名记录已变化，请刷新后重新查看');
+ if(kind==='all'){const z=new JSZip(),kinds=personalKinds(fresh.data);if(!kinds.length)throw Error('无适用材料');for(const k of kinds){const f=await personalMaterial(fresh,k);z.file(f.name,f.bytes);}z.file('使用说明.txt','附件2个人版仅供核对，正式申报使用整班汇总。附件3打印两份。签字盖章须线下完成。附件5如标注备用核对稿或编码待核对，请先复核，不能直接正式申报。费用栏留空。');download(await z.generateAsync({type:'blob'}),filePart(fresh.data.name)+'_个人报名材料.zip');}
+ else {const f=await personalMaterial(fresh,kind);download(new Blob([f.bytes],{type:f.mime}),f.name);}
+}
+function wirePersonalMaterials(r){
+ const b=$('singleExport');if(!b)return;const area=document.createElement('div');area.className='overview-quick';b.before(area);const kinds=personalKinds(r.data),labels={'2':'附件2 · 个人汇总核对','3':'附件3 · 考评表','4':'附件4 · 告知书','5':'附件5 · 报名信息','photo':'电子证件照','record':'免申报核对记录','all':'一键下载全部适用材料 ZIP'};const enabled=['approved','locked'].includes(r.status);
+ b.hidden=true;for(const k of [...kinds,...(kinds.length?['all']:[])]){const item=document.createElement('button');item.type='button';item.textContent=labels[k];item.className=k==='all'?'':'secondary';item.disabled=!enabled;item.onclick=async()=>{const buttons=[...area.querySelectorAll('button')];buttons.forEach(x=>x.disabled=true);try{await downloadPersonalMaterial(r,k)}catch(e){fail(e)}finally{buttons.forEach(x=>x.disabled=!enabled)}};area.append(item);}
+ const hint=document.createElement('p');hint.textContent=enabled?'个人汇总仅供核对；正式申报请使用整班材料。':'审核通过后可下载个人材料。';area.after(hint);
 }
