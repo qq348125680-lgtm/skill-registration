@@ -28,3 +28,18 @@ async function attachment5File(){
  if(!response.ok)throw Error('附件5模板访问失败，请检查网络或联系班主任');
  return {name:'附件5报名信息汇总表_编码待核对.xls',bytes:await build5(),mime:'application/vnd.ms-excel'};
 }
+
+async function downloadMaterialCategory(kind){
+ if(!['assessment','waiver','photos'].includes(kind))throw Error('未知材料类别');
+ const selected=kind==='waiver'?approved().filter(r=>r.data.choice==='自愿放弃'):participants();
+ if(!selected.length)throw Error('暂无该类别的已审核记录');
+ validateBatch(selected);
+ const z=new JSZip();
+ for(const r of selected){const d=r.data,n=filePart(d.name)+'_'+filePart(d.studentNo);
+ if(kind==='assessment')z.file(n+'.docx',await fillWord(3,{...d,birth:chineseDate(d.birth),enroll:chineseDate(d.enroll,false)},d.photo));
+ else if(kind==='waiver')z.file(n+'.docx',await fillWord(4,d));
+ else z.file(d.id+'.jpg',d.photo.split(',')[1],{base64:true});
+ }
+ const names={assessment:'附件3考评表',waiver:'附件4告知书',photos:'电子证件照'};
+ download(await z.generateAsync({type:'blob'}),names[kind]+'_'+filePart(member.class_name)+'.zip');
+}
