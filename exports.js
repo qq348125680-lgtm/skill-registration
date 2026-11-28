@@ -1,6 +1,6 @@
 /* Native DOCX export: original school template, XML-safe substitution. */
 const xmlEscape=s=>String(s??'').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g,'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
-async function fillWord(number,data,photo){const response=await fetch(`templates/attachment${number}.docx`);if(!response.ok)throw Error('无法加载附件'+number);const z=await JSZip.loadAsync(await response.arrayBuffer());let xml=await z.file('word/document.xml').async('string');xml=xml.replace(/\{\{([A-Za-z0-9]+)\}\}/g,(_,key)=>xmlEscape(data[key]));if(new DOMParser().parseFromString(xml,'application/xml').querySelector('parsererror'))throw Error('Word XML无效');z.file('word/document.xml',xml);if(photo){if(!/^data:image\/jpeg;base64,/.test(photo))throw Error('照片格式错误');const b=photo.split(',')[1];if(atob(b).length>=20000)throw Error('照片超过20KB');z.file('word/media/image1.jpg',b,{base64:true})}return z.generateAsync({type:'uint8array'});}
+async function fillWord(number,data,photo){const response=await fetch(`templates/attachment${number}.docx`);if(!response.ok)throw Error('无法加载附件'+number);const z=await JSZip.loadAsync(await response.arrayBuffer());let xml=await z.file('word/document.xml').async('string');xml=xml.replace(/\{\{([A-Za-z0-9]+)\}\}/g,(_,key)=>xmlEscape(data[key]));if(new DOMParser().parseFromString(xml,'application/xml').querySelector('parsererror'))throw Error('Word XML无效');if(number===4)xml=await signWaiverWord(z,xml,data);z.file('word/document.xml',xml);if(photo){if(!/^data:image\/jpeg;base64,/.test(photo))throw Error('照片格式错误');const b=photo.split(',')[1];if(atob(b).length>=20000)throw Error('照片超过20KB');z.file('word/media/image1.jpg',b,{base64:true})}return z.generateAsync({type:'uint8array'});}
 function filePart(s){return String(s??'').replace(/[\\/:*?"<>|\x00-\x1f]/g,'_').slice(0,100)}
 function chineseDate(s,day=true){const m=/^(\d{4})-(\d{2})(?:-(\d{2}))?$/.exec(s||'');return m?`${m[1]}年${Number(m[2])}月${day&&m[3]?Number(m[3])+'日':''}`:s||''}
 async function nativeBundle(output){const fresh=await check(db.from('skill_forms').select('*').order('updated_at',{ascending:false}));const selected=fresh.filter(r=>['approved','locked'].includes(r.status)),a=selected.filter(r=>r.data.choice==='参加考试'),z=attachment5Zip();if(!selected.length)throw Error('暂无已审核记录');validateBatch(selected);const groups=new Map();for(const r of a){const d=r.data;if(!validID(d.id)||!d.photo)throw Error(d.name+'：身份证或照片不完整');const n=filePart(d.name)+'_'+d.id;const values={...d,birth:chineseDate(d.birth),enroll:chineseDate(d.enroll,false)};z.file('附件3考评表/'+n+'.docx',await bundleWord(3,values,d.photo));z.file('电子证件照/'+d.id+'.jpg',Uint8Array.from(atob(d.photo.split(',')[1]),x=>x.charCodeAt(0)));if(!groups.has(d.className))groups.set(d.className,[]);groups.get(d.className).push(d)}for(const [name,list] of groups){for(let i=0;i<list.length;i+=10){const values={className:name,classSize:roster.filter(r=>r.class_name===name).length||'（实填）',count:list.length,total:''};list.slice(i,i+10).forEach((d,j)=>{for(const [k,v] of Object.entries({...d,seq:i+j+1,fee:''}))values[k+(j+1)]=v});z.file(`附件2班级汇总/${filePart(name)}_${i/10+1}.docx`,await bundleWord(2,values))}}for(const r of selected.filter(r=>r.data.choice==='自愿放弃'))z.file('附件4告知书/'+filePart(r.data.name)+'_'+filePart(r.data.id)+'.docx',await bundleWord(4,r.data));if(a.length){const f=await attachment5File(a);z.file(f.name,f.bytes);}const counts={roster:roster.length,submitted:fresh.length,approved:selected.length,participants:a.length,waived:selected.filter(r=>r.data.choice==='自愿放弃').length,exempt:selected.filter(r=>r.data.choice==='已有证书免申报').length};const records=roster.map(x=>{const r=fresh.find(y=>y.uid===x.uid);return [x.name,x.student_no,x.class_name,r?.data.choice||'',r?.status||'未提交']});const safeCell=v=>'"'+String(v??'').replace(/^[\s]*[=+@-]/,m=>"'"+m).replaceAll('"','""')+'"';z.file('内部核对/全班报名状态.csv','\uFEFF'+[['姓名','学籍号','班级','报名意向','审核状态'],...records].map(r=>r.map(safeCell).join(',')).join('\r\n'));z.file('内部核对/人数核对.txt',`班级人数：${counts.roster}\n已提交：${counts.submitted}\n未提交：${counts.roster-counts.submitted}\n已审核或锁定：${counts.approved}\n待处理：${counts.submitted-counts.approved}\n已审核参加：${counts.participants}\n已审核放弃：${counts.waived}\n已审核免申报：${counts.exempt}\n仅供班主任内部核对；未审核记录不进入正式附件。`);z.file('打印说明.txt','附件3每人打印两份；附件2每10人一页，各页显示同一班级总人数；本次不涉及缴费，原表费用栏留空；线下签字及盖章；附件4家长和学生本人签字。附件5字段编码尚未确认，不可直接正式申报。所有材料须复核。');showMaterialSave(output,new Blob([await z.generateAsync()],{type:'application/zip'}),'职业技能认定_整班报名材料.zip')}
@@ -73,7 +73,7 @@ async function exportRegistrationInfo(){
 async function downloadMaterialCategory(kind){
  if(!['assessment','waiver','photos'].includes(kind))throw Error('未知材料类别');
  const selected=kind==='waiver'?approved().filter(r=>r.data.choice==='自愿放弃'):participants();
- if(!selected.length)throw Error('暂无该类别的已审核记录');
+ if(!selected.length)throw Error(kind==='waiver'?'暂无审核通过的自愿放弃学生，附件4需要学生与家长签署后提交并审核':'暂无该类别的已审核记录');
  validateBatch(selected);
  const z=new JSZip();
  for(const r of selected){const d=r.data,n=filePart(d.name)+'_'+filePart(d.studentNo);
@@ -135,7 +135,7 @@ async function previewPersonalMaterial(r,kind,target){
  if(kind==='5'){target.append(previewTable(A5_HEADERS,[attachment5Row(d)]));target.append(previewTable(['字段','当前值'],A5_HEADERS.map((h,i)=>[h,attachment5Row(d)[i]])));}
  else if(kind==='photo'){if(!/^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(d.photo||''))throw Error('尚无有效证件照');const image=document.createElement('img');image.src=d.photo;image.alt='电子证件照预览';image.style.cssText='width:180px;max-width:100%;height:auto;display:block;margin:12px 0';const meta=document.createElement('p');meta.textContent='JPG · '+atob(d.photo.split(',')[1]).length+' 字节';target.append(image,meta);}
  else if(kind==='record'){target.append(previewTable(['字段','当前值'],[['姓名',d.name],['班级',d.className],['学籍号',d.studentNo],['原工种',d.oldJob],['原等级',d.oldLevel],['原证书',d.oldCert]]));}
- else {const paper=document.createElement('div');paper.style.cssText='background:#fff;border:1px solid #dce5ec;border-radius:8px;padding:14px;overflow-wrap:anywhere;color:#182b40';target.append(paper);await previewWord(kind,fresh,paper);}
+ else {const paper=document.createElement('div');paper.style.cssText='background:#fff;border:1px solid #dce5ec;border-radius:8px;padding:14px;overflow-wrap:anywhere;color:#182b40';target.append(paper);await previewWord(kind,fresh,paper);if(kind==='4')appendWaiverPreview(paper,d);}
 }
 function wirePersonalMaterials(r){
  const b=$('singleExport');if(!b)return;const legacy=$('singlePreview');if(legacy)legacy.hidden=true;const legacyArea=$('singlePreviewArea');if(legacyArea)legacyArea.hidden=true;
@@ -156,3 +156,56 @@ async function bundleWord(number,data,photo){try{return await fillWord(number,da
 function clearMaterialSave(output){if(!output)return;const old=output.querySelector('a');if(old?.href?.startsWith('blob:'))URL.revokeObjectURL(old.href);output.replaceChildren();}
 function showMaterialSave(output,blob,name){if(!output)throw Error('下载区域不存在，请刷新页面');clearMaterialSave(output);const p=document.createElement('p');p.textContent='文件已生成，请点击下方链接保存。';const link=document.createElement('a');link.href=URL.createObjectURL(blob);link.download=name;link.textContent='点击保存 '+name;link.style.cssText='display:inline-block;padding:12px 16px;background:#16786e;color:white;border-radius:8px;text-decoration:none;overflow-wrap:anywhere';output.append(p,link);}
 async function prepareNativeBundle(){const b=$('zip'),output=$('bundleResult');if(b.disabled)return;b.disabled=true;clearMaterialSave(output);output.textContent='正在读取最新审核记录并生成全部材料…';try{await nativeBundle(output)}catch(e){output.textContent='整班打包失败：'+(e.message||String(e))+'。请先核对该附件或使用分类下载，未生成的材料不会冒充完整压缩包。';}finally{b.disabled=false}}
+
+const WAIVER_VERSION='attachment4-2026-v1';
+const WAIVER_TEXT=['根据鲁办发〔2019〕9号文件规定，技工院校取得相应等级职业资格（职业技能等级）证书的中级工班、高级工班、预备技师班毕业生在应征入伍、参加公务员招考、专业技术职称评审、执业资格考试、企事业单位招聘、“三支一扶”招募、确定工资起点标准、就业创业扶持等方面，分别按照中专、大专、本科毕业生享受相关待遇。','学院作为技工院校，坚持实行“双证”毕业制度，即“毕业证书+职业资格证书（或职业技能等级证书）,毕业生在获取毕业证书的同时，必须考取以职业能力为基础要求的国家职业资格证书或职业技能等级证书。本人进入学院学习后，班主任已向我及家长告知以上情况，但经本人慎重考虑，并经家长同意，本人不再参加职业技能等级认定考试，故请学院不要为我申报职业技能等级认定考试，即日起本人自愿放弃学院为本人提供职业技能等级认定考试的权利。'];
+function validWaiverImage(s){if(typeof s!=='string'||s.length>60000||!/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(s))return false;try{const b=atob(s.split(',')[1]);return b.length>=100&&b.charCodeAt(0)===255&&b.charCodeAt(1)===216&&b.charCodeAt(b.length-2)===255&&b.charCodeAt(b.length-1)===217}catch{return false}}
+function validateWaiver(d){if(d.waiverVersion!==WAIVER_VERSION||d.studentConsent!==true||d.guardianConsent!==true)throw Error('附件4需要学生与家长分别阅读并确认');if(!validWaiverImage(d.studentSignature)||!validWaiverImage(d.guardianSignature)||d.studentSignature===d.guardianSignature)throw Error('附件4需要学生与家长分别亲笔签字');}
+function wireWaiver(f,existing){
+ const page=f.querySelectorAll('.wizard-page')[2]||f.querySelector('fieldset');if(!page)return;
+ const panel=document.createElement('section');panel.style.cssText='padding:16px;margin:12px 0;border:1px solid #a9c9c5';panel.hidden=true;
+ const title=document.createElement('h2');title.textContent='附件4 · 职业技能等级认定考试告知书';panel.append(title);
+ for(const value of WAIVER_TEXT){const p=document.createElement('p');p.style.lineHeight='1.8';p.textContent=value;panel.append(p)}
+ const hint=document.createElement('p');hint.textContent='请学生与家长本人分别阅读、确认并在下方签名板亲笔签字，不得代签。请将手机交给家长本人操作；签字记录提交后由班主任核验。';panel.append(hint);
+ const pads={};
+ for(const [key,label] of [['guardian','家长'],['student','学生']]){
+ const block=document.createElement('div');block.style.cssText='border-top:1px solid #dce5ec;padding:12px 0';
+ const h=document.createElement('h3');h.textContent=label+'签字';const confirmLabel=document.createElement('label'),consent=document.createElement('input');consent.type='checkbox';consent.style.cssText='width:auto;margin-right:8px';confirmLabel.append(consent,document.createTextNode(label==='guardian'?'本人为学生家长，已阅读告知书并同意学生自愿放弃考试。':'本人已阅读告知书，自愿放弃考试。'));
+ const canvas=document.createElement('canvas');canvas.width=560;canvas.height=180;canvas.setAttribute('aria-label',label+'亲笔签名板');canvas.style.cssText='width:100%;max-width:560px;height:auto;display:block;touch-action:none;border:1px dashed #95a9b0;border-radius:6px;background:white';const ctx=canvas.getContext('2d');ctx.lineWidth=3;ctx.lineCap='round';ctx.lineJoin='round';ctx.strokeStyle='#152635';let active=null,ink=0,last;
+ const white=()=>{ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);ink=0;};white();
+ const point=e=>{const r=canvas.getBoundingClientRect();return [(e.clientX-r.left)*canvas.width/r.width,(e.clientY-r.top)*canvas.height/r.height]};
+ canvas.addEventListener('pointerdown',e=>{if(active!==null||!consent.checked)return;e.preventDefault();active=e.pointerId;canvas.setPointerCapture(e.pointerId);last=point(e);});
+ canvas.addEventListener('pointermove',e=>{if(active!==e.pointerId)return;e.preventDefault();const p=point(e);ctx.beginPath();ctx.moveTo(...last);ctx.lineTo(...p);ctx.stroke();ink+=Math.hypot(p[0]-last[0],p[1]-last[1]);last=p;});
+ const stop=e=>{if(active===e.pointerId)active=null};canvas.addEventListener('pointerup',stop);canvas.addEventListener('pointercancel',stop);canvas.addEventListener('lostpointercapture',stop);
+ const clear=document.createElement('button');clear.type='button';clear.className='secondary';clear.textContent='清空重签';clear.onclick=white;
+ consent.onchange=()=>{if(!consent.checked){active=null;white();}canvas.style.opacity=consent.checked?'1':'.5';};canvas.style.opacity='.5';
+ block.append(h,confirmLabel,canvas,clear);panel.append(block);
+ pads[key]={consent,read:()=>ink>=45?canvas.toDataURL('image/jpeg',.75):'',clear:white};
+ }
+ const status=document.createElement('p');status.setAttribute('role','alert');panel.append(status);page.append(panel);
+ function update(){const show=f.elements.choice.value==='自愿放弃';panel.hidden=!show;if(!show)for(const p of Object.values(pads)){p.consent.checked=false;p.clear();}}
+ f.elements.choice.addEventListener('change',update);update();
+ f.collectWaiver=()=>{if(f.elements.choice.value!=='自愿放弃')return {};const d={waiverVersion:WAIVER_VERSION,studentConsent:pads.student.consent.checked,guardianConsent:pads.guardian.consent.checked,studentSignature:pads.student.read(),guardianSignature:pads.guardian.read()};try{validateWaiver(d);status.textContent='';return d}catch(e){status.textContent=e.message;throw e;}};
+ // Prevent moving past the signature step until both signers have completed it.
+ f.querySelector('.wizard-nav button:last-child')?.addEventListener('click',e=>{if(!page.hidden&&f.elements.choice.value==='自愿放弃'){try{f.collectWaiver()}catch(err){e.stopImmediatePropagation();e.preventDefault();status.scrollIntoView({block:'center'});}}},true);
+ if(existing?.choice==='自愿放弃'&&existing?.waiverSignedAt){const p=document.createElement('p');p.textContent='已有提交记录。重新提交放弃申请时，需要学生和家长重新确认并签字。';panel.prepend(p);}
+}
+async function signWaiverWord(z,xml,d){
+ // Preserve an unsigned preview for incomplete records; formal downloads validate before export.
+ if(!validWaiverImage(d.guardianSignature)||!validWaiverImage(d.studentSignature)||d.guardianSignature===d.studentSignature)return xml;
+ const relpath='word/_rels/document.xml.rels',relfile=z.file(relpath);if(!relfile)throw Error('附件4缺少Word关系文件');
+ let rel=await relfile.async('string');const ns='http://schemas.openxmlformats.org/officeDocument/2006/relationships';const imgs=[['Guardian',d.guardianSignature],['Student',d.studentSignature]];
+ for(const [name,src] of imgs){const id='rIdWaiver'+name;if(rel.includes('Id="'+id+'"'))throw Error('附件4签字关系重复');const filename='waiver'+name+'.jpeg';z.file('word/media/'+filename,src.split(',')[1],{base64:true});rel=rel.replace('</Relationships>','<Relationship Id="'+id+'" Type="'+ns+'/image" Target="media/'+filename+'"/></Relationships>');}
+ if(!rel.includes('rIdWaiverGuardian')||!rel.includes('rIdWaiverStudent'))throw Error('附件4签字关系写入失败');z.file(relpath,rel);
+ const draw=(name,id)=>'<w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" distT="0" distB="0" distL="0" distR="0"><wp:extent cx="1016000" cy="326571"/><wp:docPr id="'+id+'" name="Waiver'+name+'"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="0" name="waiver'+name+'.jpeg"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip xmlns:r="'+ns+'" r:embed="rIdWaiver'+name+'"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1016000" cy="326571"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';
+ const run=t=>'<w:r><w:rPr><w:rFonts w:ascii="Noto Serif CJK SC" w:hAnsi="Noto Serif CJK SC" w:eastAsia="Noto Serif CJK SC"/><w:sz w:val="24"/></w:rPr><w:t xml:space="preserve">'+xmlEscape(t)+'</w:t></w:r>';
+ let replaced=false;
+ xml=xml.replace(/<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>/g,p=>{if(!p.includes('家长签字：')||!p.includes('学生签字：'))return p;const prop=p.match(/<w:pPr>[\s\S]*?<\/w:pPr>/)?.[0]||'';replaced=true;return '<w:p>'+prop+run('班级名称：'+(d.className||''))+'<w:r><w:br/></w:r>'+run('家长签字：')+draw('Guardian',991)+run('  学生签字：')+draw('Student',992)+'</w:p>';});
+ if(!replaced)throw Error('附件4原签字栏未找到');
+ const date=String(d.waiverSignedAt||'').match(/^(\d{4})-(\d{2})-(\d{2})/);if(date)xml=xml.replace('20  年  月  日',date[1]+' 年 '+Number(date[2])+' 月 '+Number(date[3])+' 日');
+ if(new DOMParser().parseFromString(xml,'application/xml').querySelector('parsererror'))throw Error('附件4签字写入后XML无效');
+ return xml;
+}
+function appendWaiverPreview(target,d){
+ const h=document.createElement('h3');h.textContent='在线签署记录';target.append(h);for(const [key,label] of [['guardianSignature','家长签字'],['studentSignature','学生签字']]){const p=document.createElement('p');p.textContent=label;target.append(p);if(validWaiverImage(d[key])){const img=document.createElement('img');img.src=d[key];img.alt=label;img.style.cssText='width:240px;max-width:100%;height:auto;border:1px solid #ddd';target.append(img)}else{p.append(document.createTextNode('：未签署'))}}const date=document.createElement('p');date.textContent='提交签署时间（北京时间）：'+(d.waiverSignedAt||'尚未签署');target.append(date);
+}
