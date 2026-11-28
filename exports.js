@@ -186,7 +186,7 @@ function wireWaiver(f,existing){
  function update(){const show=f.elements.choice.value==='自愿放弃';panel.hidden=!show;submit.disabled=!show;if(!show)for(const p of Object.values(pads)){p.consent.checked=false;p.clear();}}
  f.elements.choice.addEventListener('change',update);update();
  f.collectWaiver=()=>{if(f.elements.choice.value!=='自愿放弃')return {};const d={waiverVersion:WAIVER_VERSION,studentConsent:pads.student.consent.checked,guardianConsent:pads.guardian.consent.checked,studentSignature:pads.student.read(),guardianSignature:pads.guardian.read()};try{validateWaiver(d);status.textContent='';return d}catch(e){status.textContent=e.message;throw e;}};
- if(existing?.choice==='自愿放弃'&&existing?.waiverSignedAt){const p=document.createElement('p');p.textContent='已有提交记录。重新提交放弃申请时，需要学生和家长重新确认并签字。';panel.prepend(p);}
+ if(existing?.choice==='自愿放弃'){const saved=document.createElement('details');saved.style.cssText='margin:12px 0;padding:12px;background:#edf6f5;border-radius:8px';const summary=document.createElement('summary');summary.textContent='查看上次已提交的签字与时间';saved.append(summary);appendWaiverPreview(saved,existing);const p=document.createElement('p');p.textContent='如需重新提交，学生和家长须重新阅读并亲笔签署。';saved.append(p);title.after(saved);}
 }
 async function signWaiverWord(z,xml,d){
  // Preserve an unsigned preview for incomplete records; formal downloads validate before export.
@@ -206,4 +206,27 @@ async function signWaiverWord(z,xml,d){
 }
 function appendWaiverPreview(target,d){
  const h=document.createElement('h3');h.textContent='在线签署记录';target.append(h);for(const [key,label] of [['guardianSignature','家长签字'],['studentSignature','学生签字']]){const p=document.createElement('p');p.textContent=label;target.append(p);if(validWaiverImage(d[key])){const img=document.createElement('img');img.src=d[key];img.alt=label;img.style.cssText='width:240px;max-width:100%;height:auto;border:1px solid #ddd';target.append(img)}else{p.append(document.createTextNode('：未签署'))}}const date=document.createElement('p');date.textContent='提交签署时间（北京时间）：'+(d.waiverSignedAt||'尚未签署');target.append(date);
+}
+
+function waiverSummary(target,d,status){
+ const h=document.createElement('h3');h.textContent='附件4 · 职业技能等级认定考试告知书';target.append(h);
+ const identity=document.createElement('p');identity.textContent='学生：'+(d.name||'')+'　班级：'+(d.className||'');target.append(identity);
+ const label=document.createElement('p');label.textContent='申请状态：'+({submitted:'待审核',approved:'已审核通过',locked:'已锁定',returned:'已退回'}[status]||'未提交');target.append(label);
+ for(const value of WAIVER_TEXT){const p=document.createElement('p');p.style.lineHeight='1.8';p.textContent=value;target.append(p);}
+ appendWaiverPreview(target,d);
+}
+function showReadOnlyWaiver(form,d,status){
+ const fs=form.querySelector('fieldset');if(fs)fs.hidden=true;
+ const panel=document.createElement('section');panel.style.cssText='padding:16px;border:1px solid #a9c9c5;background:#fff;margin:12px 0';form.after(panel);waiverSummary(panel,d,status);
+ const note=document.createElement('p');note.textContent='当前申请不可直接修改。如需更改，请联系班主任。';panel.append(note);
+}
+function wireWaiverReview(r){
+ const d=r.data,approve=$('approve');if(!approve)return;
+ const panel=document.createElement('div');panel.style.cssText='padding:14px;margin:12px 0;border:1px solid #a9c9c5;border-radius:8px;background:#f7faf9';
+ const h=document.createElement('h3');h.textContent='自愿放弃申请 · 签署核验';panel.append(h);
+ let valid=true,error='';try{validateWaiver(d);}catch(e){valid=false;error=e.message;}
+ const status=document.createElement('p');status.textContent=valid?'学生及家长签字齐全，请核对是否由本人签署。':'签字或阅读确认不完整：'+error;status.style.color=valid?'#16786e':'#9b3a20';panel.append(status);
+ appendWaiverPreview(panel,d);
+ const note=document.createElement('p');note.textContent='线上签字图片不能单独证明签署者身份，班主任须核验真实意愿；纸质归档要求按学院规定执行。';panel.append(note);
+ approve.before(panel);if(!valid){approve.disabled=true;if($('lock'))$('lock').disabled=true;}
 }
