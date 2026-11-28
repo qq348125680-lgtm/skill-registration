@@ -162,9 +162,9 @@ const WAIVER_TEXT=['根据鲁办发〔2019〕9号文件规定，技工院校取�
 function validWaiverImage(s){if(typeof s!=='string'||s.length>60000||!/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(s))return false;try{const b=atob(s.split(',')[1]);return b.length>=100&&b.charCodeAt(0)===255&&b.charCodeAt(1)===216&&b.charCodeAt(b.length-2)===255&&b.charCodeAt(b.length-1)===217}catch{return false}}
 function validateWaiver(d){if(d.waiverVersion!==WAIVER_VERSION||d.studentConsent!==true||d.guardianConsent!==true)throw Error('附件4需要学生与家长分别阅读并确认');if(!validWaiverImage(d.studentSignature)||!validWaiverImage(d.guardianSignature)||d.studentSignature===d.guardianSignature)throw Error('附件4需要学生与家长分别亲笔签字');}
 function wireWaiver(f,existing){
- const page=f.querySelectorAll('.wizard-page')[2]||f.querySelector('fieldset');if(!page)return;
+ const page=f.querySelectorAll('.wizard-page')[0]||f.querySelector('fieldset');if(!page)return;
  const panel=document.createElement('section');panel.style.cssText='padding:16px;margin:12px 0;border:1px solid #a9c9c5';panel.hidden=true;
- const title=document.createElement('h2');title.textContent='附件4 · 职业技能等级认定考试告知书';panel.append(title);
+ const title=document.createElement('h2');title.textContent='附件4 · 职业技能等级认定考试告知书';panel.append(title);const identity=document.createElement('p');identity.style.cssText='background:#edf6f5;padding:12px;border-radius:8px';identity.textContent='学生：'+(roster.find(x=>x.uid===me.id)?.name||'')+'　班级：'+member.class_name;panel.append(identity);
  for(const value of WAIVER_TEXT){const p=document.createElement('p');p.style.lineHeight='1.8';p.textContent=value;panel.append(p)}
  const hint=document.createElement('p');hint.textContent='请学生与家长本人分别阅读、确认并在下方签名板亲笔签字，不得代签。请将手机交给家长本人操作；签字记录提交后由班主任核验。';panel.append(hint);
  const pads={};
@@ -182,12 +182,10 @@ function wireWaiver(f,existing){
  block.append(h,confirmLabel,canvas,clear);panel.append(block);
  pads[key]={consent,read:()=>ink>=45?canvas.toDataURL('image/jpeg',.75):'',clear:white};
  }
- const status=document.createElement('p');status.setAttribute('role','alert');panel.append(status);page.append(panel);
- function update(){const show=f.elements.choice.value==='自愿放弃';panel.hidden=!show;if(!show)for(const p of Object.values(pads)){p.consent.checked=false;p.clear();}}
+ const status=document.createElement('p');status.setAttribute('role','alert');panel.append(status);const submit=document.createElement('button');submit.type='submit';submit.textContent='确认提交自愿放弃申请';panel.append(submit);page.append(panel);
+ function update(){const show=f.elements.choice.value==='自愿放弃';panel.hidden=!show;submit.disabled=!show;if(!show)for(const p of Object.values(pads)){p.consent.checked=false;p.clear();}}
  f.elements.choice.addEventListener('change',update);update();
  f.collectWaiver=()=>{if(f.elements.choice.value!=='自愿放弃')return {};const d={waiverVersion:WAIVER_VERSION,studentConsent:pads.student.consent.checked,guardianConsent:pads.guardian.consent.checked,studentSignature:pads.student.read(),guardianSignature:pads.guardian.read()};try{validateWaiver(d);status.textContent='';return d}catch(e){status.textContent=e.message;throw e;}};
- // Prevent moving past the signature step until both signers have completed it.
- f.querySelector('.wizard-nav button:last-child')?.addEventListener('click',e=>{if(!page.hidden&&f.elements.choice.value==='自愿放弃'){try{f.collectWaiver()}catch(err){e.stopImmediatePropagation();e.preventDefault();status.scrollIntoView({block:'center'});}}},true);
  if(existing?.choice==='自愿放弃'&&existing?.waiverSignedAt){const p=document.createElement('p');p.textContent='已有提交记录。重新提交放弃申请时，需要学生和家长重新确认并签字。';panel.prepend(p);}
 }
 async function signWaiverWord(z,xml,d){
