@@ -142,6 +142,8 @@ async function attachment5File(selected=participants()){
  if(typeof XLSX==='undefined'||!XLSX.read||!XLSX.write)throw Error('原始XLS填充组件未加载。请检查网络后刷新，或先下载核对稿；不能把核对稿当成原始模板。');
  const original=await fetchOriginalTemplate(5,'xls');
  const source=XLSX.read(original,{type:'array',cellStyles:true,cellDates:false,raw:true});
+ // Legacy WPS XLS contains unsupported OLE property type 19; drop metadata only, never the worksheets.
+ delete source.Props;delete source.Custprops;
  const sheet=source.Sheets['Sheet1'],dict=source.Sheets['字典'];
  if(!sheet||!dict)throw Error('学校原版附件5缺少Sheet1或字典工作表，已取消导出');
  const headers=A5_HEADERS;
@@ -155,7 +157,8 @@ async function attachment5File(selected=participants()){
  if(selected.length>84)throw Error('学校原始附件5预留84名学生，超出容量，不能破坏原模板');
  const sample=Object.fromEntries(['A3','C3','F3','Q3'].map(k=>[k,JSON.stringify(sheet[k]||null)]));
  const originalMerge=JSON.stringify(sheet['!merges']||[]);
- const originalCols=(sheet['!cols']||[]).length,originalRows=(sheet['!rows']||[]).length;
+ const widths=a=>JSON.stringify((a||[]).slice(0,17).map(v=>[v?.width??null,v?.wch??null,v?.wpx??null]));
+ const originalWidths=widths(sheet['!cols']),originalRows=(sheet['!rows']||[]).length;
  const dictionaryRef=dict['!ref'];
  for(let i=0;i<selected.length;i++){
   const row=attachment5Row(selected[i].data);
@@ -178,7 +181,7 @@ async function attachment5File(selected=participants()){
  const verified=check.Sheets['Sheet1'],dict2=check.Sheets['字典'];
  if(!verified||!dict2||dict2['!ref']!==dictionaryRef)throw Error('附件5字典工作表校验失败');
  if(JSON.stringify(verified['!merges']||[])!==originalMerge)throw Error('附件5合并单元格校验失败');
- if((verified['!cols']||[]).length!==originalCols||(verified['!rows']||[]).length!==originalRows)throw Error('附件5列宽或行高结构发生变化');
+ if(widths(verified['!cols'])!==originalWidths||(verified['!rows']||[]).length!==originalRows)throw Error('附件5实际报名列宽或行高结构发生变化');
  for(const [k,v] of Object.entries(sample))if(JSON.stringify(verified[k]||null)!==v){
   // BIFF writer may adjust cell style metadata; check the sample value and type separately.
   const a=sheet[k],b=verified[k];if(String(a?.v??'')!==String(b?.v??''))throw Error('附件5原范例单元格被改变：'+k);
