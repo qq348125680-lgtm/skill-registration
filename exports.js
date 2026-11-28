@@ -29,6 +29,30 @@ function prepareAttachment2Page(xml,values){
   xml=xml.replace('{{className}} 班职业技能等级认定申报汇总表','{{className}}职业技能等级认定申报汇总表');
  return xml;
 }
+async function ensureAttachment2Footer(zip,xml){
+ // School-provided DOC has a centered —7— in its footer.
+ if(zip.file('word/footerSchool2.xml'))return xml;
+ const relationship='word/_rels/document.xml.rels';
+ const relfile=zip.file(relationship);
+ if(!relfile)throw Error('附件2缺少原始Word关系文件');
+ let rel=await relfile.async('string');
+ const id='rIdSchoolFooter2';
+ if(rel.includes('Id="'+id+'"'))throw Error('附件2页脚关系冲突');
+ rel=rel.replace('</Relationships>','<Relationship Id="'+id+'" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footerSchool2.xml"/></Relationships>');
+ if(!rel.includes('Id="'+id+'"'))throw Error('附件2页脚写入失败');
+ zip.file(relationship,rel);
+ const path='[Content_Types].xml',typefile=zip.file(path);
+ if(!typefile)throw Error('附件2缺少Word内容类型声明');
+ let types=await typefile.async('string');
+ if(!types.includes('/word/footerSchool2.xml'))
+  types=types.replace('</Types>','<Override PartName="/word/footerSchool2.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/></Types>');
+ zip.file(path,types);
+ const footer='<w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="宋体" w:hAnsi="宋体" w:eastAsia="宋体"/><w:sz w:val="18"/></w:rPr><w:t>—7—</w:t></w:r></w:p></w:ftr>';
+ zip.file('word/footerSchool2.xml',footer);
+ const pattern=/<w:sectPr\b[^>]*>/;
+ if(!pattern.test(xml))throw Error('附件2原始页面布局缺失');
+ return xml.replace(pattern,m=>m+'<w:footerReference w:type="default" r:id="'+id+'"/>');
+}
 async function fillWord(number,data,photo){
  if(![2,3,4].includes(number))throw Error('不支持此Word附件编号');
  const response=await fetch(number===4?'templates/attachment4_school_nobox.b64':'templates/attachment'+number+'.docx',{cache:'no-store'});
@@ -36,7 +60,7 @@ async function fillWord(number,data,photo){
  const z=number===4?await JSZip.loadAsync((await response.text()).trim(),{base64:true}):await JSZip.loadAsync(await response.arrayBuffer());
  const document=z.file('word/document.xml');if(!document)throw Error('附件'+number+'原始Word正文缺失');
  const original=await document.async('string');
- const structuralBaseline=number===2?prepareAttachment2Page(original,data):original;
+ const structuralBaseline=number===2?await ensureAttachment2Footer(z,prepareAttachment2Page(original,data)):original;
  const date=String(data.waiverSignedAt||'').match(/^(\d{4})-(\d{2})-(\d{2})/);const payload=number===4?{...data,waiverDate:date?date[1]+'年'+Number(date[2])+'月'+Number(date[3])+'日':'____年__月__日'}:data;let xml=structuralBaseline.replace(/\{\{([A-Za-z0-9]+)\}\}/g,(_,key)=>xmlEscape(payload[key]));
  if(new DOMParser().parseFromString(xml,'application/xml').querySelector('parsererror'))throw Error('Word XML无效');
  if(number===4)xml=await signWaiverWord(z,xml,data);
@@ -47,7 +71,7 @@ async function fillWord(number,data,photo){
   const b=photo.split(',')[1];if(atob(b).length>=20000)throw Error('照片超过20KB');
   z.file('word/media/image1.jpg',b,{base64:true});
  }
- return z.generateAsync({type:'uint8array'});
+ return z.generateAsync({type:'uint8array',compression:'DEFLATE',compressionOptions:{level:6}});
 }
 function filePart(s){return String(s??'').replace(/[\\/:*?"<>|\x00-\x1f]/g,'_').slice(0,100)}
 function chineseDate(s,day=true){const m=/^(\d{4})-(\d{2})(?:-(\d{2}))?$/.exec(s||'');return m?`${m[1]}年${Number(m[2])}月${day&&m[3]?Number(m[3])+'日':''}`:s||''}
