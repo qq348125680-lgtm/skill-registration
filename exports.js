@@ -209,16 +209,27 @@ function appendWaiverPreview(target,d){
 }
 
 function waiverSummary(target,d,status){
- const h=document.createElement('h3');h.textContent='附件4 · 职业技能等级认定考试告知书';target.append(h);
+ const title=document.createElement('h3');title.textContent='附件4 · 已提交的自愿放弃申请';target.append(title);
  const identity=document.createElement('p');identity.textContent='学生：'+(d.name||'')+'　班级：'+(d.className||'');target.append(identity);
- const label=document.createElement('p');label.textContent='申请状态：'+({submitted:'待审核',approved:'已审核通过',locked:'已锁定',returned:'已退回'}[status]||'未提交');target.append(label);
- for(const value of WAIVER_TEXT){const p=document.createElement('p');p.style.lineHeight='1.8';p.textContent=value;target.append(p);}
+ const state=document.createElement('p');state.style.cssText='padding:10px 12px;background:#edf6f5;border-radius:8px;font-weight:600;color:#146e64';
+ state.textContent=({submitted:'已提交，等待班主任审核',approved:'审核已通过',locked:'已审核并锁定',returned:'已退回修改，请核对后重新提交'}[status]||'申请已保存');
+ target.append(state);
  appendWaiverPreview(target,d);
+ const notice=document.createElement('details');notice.style.cssText='border-top:1px solid #dce5ec;padding:12px 0;margin-top:12px';
+ const label=document.createElement('summary');label.textContent='查看已签署的告知书原文';notice.append(label);
+ for(const value of WAIVER_TEXT){const p=document.createElement('p');p.style.lineHeight='1.8';p.textContent=value;notice.append(p);}
+ target.append(notice);
 }
-function showReadOnlyWaiver(form,d,status){
+function showReadOnlyWaiver(form,d,status,canEdit=false,note=''){
  const fs=form.querySelector('fieldset');if(fs)fs.hidden=true;
- const panel=document.createElement('section');panel.style.cssText='padding:16px;border:1px solid #a9c9c5;background:#fff;margin:12px 0';form.after(panel);waiverSummary(panel,d,status);
- const note=document.createElement('p');note.textContent='当前申请不可直接修改。如需更改，请联系班主任。';panel.append(note);
+ const panel=document.createElement('section');panel.id='savedWaiver';panel.style.cssText='padding:16px;border:1px solid #a9c9c5;background:#fff;margin:12px 0';
+ form.after(panel);waiverSummary(panel,d,status);
+ if(note){const reason=document.createElement('p');reason.style.cssText='padding:10px;background:#fff5e9';reason.textContent='班主任退回原因：'+note;panel.append(reason);}
+ if(canEdit){
+  const hint=document.createElement('p');hint.textContent='签字记录已保存，无需重复签署。只有确实需要修改申请时，才重新签字并提交。';panel.append(hint);
+  const edit=document.createElement('button');edit.type='button';edit.className='secondary';edit.textContent='修改申请 / 重新签署';panel.append(edit);
+  edit.onclick=()=>{if(!confirm('原签字已保存。仅当确需修改时才重新签字并提交，确定进入修改？'))return;panel.hidden=true;fs.hidden=false;wireWaiver(form,d);const choice=form.elements.choice;choice.value='自愿放弃';choice.dispatchEvent(new Event('change',{bubbles:true}));fs.scrollIntoView({block:'start',behavior:'smooth'});};
+ }else{const hint=document.createElement('p');hint.textContent='申请暂不可修改。如需更改，请联系班主任退回修改。';panel.append(hint);}
 }
 function wireWaiverReview(r){
  const d=r.data,approve=$('approve');if(!approve)return;
