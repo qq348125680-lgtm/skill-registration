@@ -13,12 +13,12 @@ function assertOriginalWordLayout(original,modified,number){
 }
 async function fillWord(number,data,photo){
  if(![2,3,4].includes(number))throw Error('不支持此Word附件编号');
- const response=await fetch('templates/attachment'+number+'.docx',{cache:'no-store'});
+ const response=await fetch(number===4?'templates/attachment4_school.docx':'templates/attachment'+number+'.docx',{cache:'no-store'});
  if(!response.ok)throw Error('无法加载原版附件'+number);
  const z=await JSZip.loadAsync(await response.arrayBuffer());
  const document=z.file('word/document.xml');if(!document)throw Error('附件'+number+'原始Word正文缺失');
  const original=await document.async('string');
- let xml=original.replace(/\{\{([A-Za-z0-9]+)\}\}/g,(_,key)=>xmlEscape(data[key]));
+ const date=String(data.waiverSignedAt||'').match(/^(\d{4})-(\d{2})-(\d{2})/);const payload=number===4?{...data,waiverDate:date?date[1]+'年'+Number(date[2])+'月'+Number(date[3])+'日':'____年__月__日'}:data;let xml=original.replace(/\{\{([A-Za-z0-9]+)\}\}/g,(_,key)=>xmlEscape(payload[key]));
  if(new DOMParser().parseFromString(xml,'application/xml').querySelector('parsererror'))throw Error('Word XML无效');
  if(number===4)xml=await signWaiverWord(z,xml,data);
  assertOriginalWordLayout(original,xml,number);
@@ -34,7 +34,7 @@ function filePart(s){return String(s??'').replace(/[\\/:*?"<>|\x00-\x1f]/g,'_').
 function chineseDate(s,day=true){const m=/^(\d{4})-(\d{2})(?:-(\d{2}))?$/.exec(s||'');return m?`${m[1]}年${Number(m[2])}月${day&&m[3]?Number(m[3])+'日':''}`:s||''}
 async function nativeBundle(output){const fresh=await check(db.from('skill_forms').select('*').order('updated_at',{ascending:false}));const selected=fresh.filter(r=>['approved','locked'].includes(r.status)),a=selected.filter(r=>r.data.choice==='参加考试'),z=attachment5Zip();if(!selected.length)throw Error('暂无已审核记录');validateBatch(selected);const groups=new Map();for(const r of a){const d=r.data;if(!validID(d.id)||!d.photo)throw Error(d.name+'：身份证或照片不完整');const n=filePart(d.name)+'_'+d.id;const values={...d,birth:chineseDate(d.birth),enroll:chineseDate(d.enroll,false)};z.file('附件3考评表/'+n+'.docx',await bundleWord(3,values,d.photo));z.file('电子证件照/'+d.id+'.jpg',Uint8Array.from(atob(d.photo.split(',')[1]),x=>x.charCodeAt(0)));if(!groups.has(d.className))groups.set(d.className,[]);groups.get(d.className).push(d)}for(const [name,list] of groups){for(let i=0;i<list.length;i+=10){const values={className:name,classSize:roster.filter(r=>r.class_name===name).length||'（实填）',count:list.length,total:''};list.slice(i,i+10).forEach((d,j)=>{for(const [k,v] of Object.entries({...d,seq:i+j+1,fee:''}))values[k+(j+1)]=v});z.file(`附件2班级汇总/${filePart(name)}_${i/10+1}.docx`,await bundleWord(2,values))}}for(const r of selected.filter(r=>r.data.choice==='自愿放弃'))z.file('附件4告知书/'+filePart(r.data.name)+'_'+filePart(r.data.id)+'.docx',await bundleWord(4,r.data));if(a.length){const f=await attachment5File(a);z.file(f.name,f.bytes);}const counts={roster:roster.length,submitted:fresh.length,approved:selected.length,participants:a.length,waived:selected.filter(r=>r.data.choice==='自愿放弃').length,exempt:selected.filter(r=>r.data.choice==='已有证书免申报').length};const records=roster.map(x=>{const r=fresh.find(y=>y.uid===x.uid);return [x.name,x.student_no,x.class_name,r?.data.choice||'',r?.status||'未提交']});const safeCell=v=>'"'+String(v??'').replace(/^[\s]*[=+@-]/,m=>"'"+m).replaceAll('"','""')+'"';z.file('内部核对/全班报名状态.csv','\uFEFF'+[['姓名','学籍号','班级','报名意向','审核状态'],...records].map(r=>r.map(safeCell).join(',')).join('\r\n'));z.file('内部核对/人数核对.txt',`班级人数：${counts.roster}\n已提交：${counts.submitted}\n未提交：${counts.roster-counts.submitted}\n已审核或锁定：${counts.approved}\n待处理：${counts.submitted-counts.approved}\n已审核参加：${counts.participants}\n已审核放弃：${counts.waived}\n已审核免申报：${counts.exempt}\n仅供班主任内部核对；未审核记录不进入正式附件。`);await addOriginalTemplatesToZip(z);z.file('打印说明.txt','附件3每人打印两份；附件2每10人一页，各页显示同一班级总人数；本次不涉及缴费，原表费用栏留空；线下签字及盖章；附件4家长和学生本人签字。附件5字段编码尚未确认，不可直接正式申报。所有材料须复核。');showMaterialSave(output,new Blob([await z.generateAsync()],{type:'application/zip'}),'职业技能认定_整班报名材料.zip')}
 
-const ORIGINAL_TEMPLATES=[{number:2,ext:'docx'},{number:3,ext:'docx'},{number:4,ext:'docx'},{number:5,ext:'xls'}];
+const ORIGINAL_TEMPLATES=[{number:2,ext:'docx'},{number:3,ext:'docx'},{number:4,ext:'docx',schoolCopy:true},{number:5,ext:'xls'}];
 async function fetchOriginalTemplate(number,ext){
  const response=await fetch('templates/attachment'+number+'.'+ext,{cache:'no-store'});
  if(!response.ok)throw Error('学校原始附件'+number+'模板加载失败');
@@ -44,12 +44,12 @@ async function fetchOriginalTemplate(number,ext){
  return bytes;
 }
 async function addOriginalTemplatesToZip(zip){
- for(const {number,ext} of ORIGINAL_TEMPLATES){const bytes=await fetchOriginalTemplate(number,ext);zip.file('原始空白模板/附件'+number+'_原件.'+ext,bytes);}
+ for(const {number,ext,schoolCopy} of ORIGINAL_TEMPLATES){const bytes=schoolCopy?new Uint8Array(await (async()=>{const response=await fetch('templates/attachment4_school.docx',{cache:'no-store'});if(!response.ok)throw Error('无法加载附件4学校版式固定签名母版');return response.arrayBuffer()})()):await fetchOriginalTemplate(number,ext);zip.file('原始空白模板/附件'+number+(schoolCopy?'_按学校原件制作的固定签名母版':'_原件')+'.'+ext,bytes);}
 }
 async function downloadOriginalTemplates(){
  if(member.role!=='teacher')throw Error('仅班主任可下载原始模板');
  const box=$('originalTemplatesResult'),btn=$('originalTemplates');btn.disabled=true;box.textContent='正在读取学校原始附件…';
- try{const zip=attachment5Zip();await addOriginalTemplatesToZip(zip);showMaterialSave(box,new Blob([await zip.generateAsync()],{type:'application/zip'}),'附件2至5_学校原始空白模板.zip')}
+ try{const zip=attachment5Zip();await addOriginalTemplatesToZip(zip);showMaterialSave(box,new Blob([await zip.generateAsync()],{type:'application/zip'}),'附件2_3_5原模板及附件4固定签字母版.zip')}
  catch(e){box.textContent='原始模板下载失败：'+(e.message||String(e));}
  finally{btn.disabled=false;}
 }
@@ -244,50 +244,16 @@ function wireWaiver(f,existing){
  f.collectWaiver=()=>{if(f.elements.choice.value!=='自愿放弃')return {};const d={waiverVersion:WAIVER_VERSION,studentConsent:pads.student.consent.checked,guardianConsent:pads.guardian.consent.checked,studentSignature:pads.student.read(),guardianSignature:pads.guardian.read()};try{validateWaiver(d);status.textContent='';return d}catch(e){status.textContent=e.message;throw e;}};
  if(existing?.choice==='自愿放弃'){const saved=document.createElement('details');saved.style.cssText='margin:12px 0;padding:12px;background:#edf6f5;border-radius:8px';const summary=document.createElement('summary');summary.textContent='查看上次已提交的签字与时间';saved.append(summary);appendWaiverPreview(saved,existing);const p=document.createElement('p');p.textContent='如需重新提交，学生和家长须重新阅读并亲笔签署。';saved.append(p);title.after(saved);}
 }
-async function signWaiverWord(z,xml,d){
- // Preserve the official Word template's original paragraph, font, spacing, page setup and underline positions.
- if(!validWaiverImage(d.guardianSignature)||!validWaiverImage(d.studentSignature)||d.guardianSignature===d.studentSignature)return xml;
- const relpath='word/_rels/document.xml.rels',relfile=z.file(relpath);
- if(!relfile)throw Error('附件4缺少Word关系文件');
- let rel=await relfile.async('string');
- const ns='http://schemas.openxmlformats.org/officeDocument/2006/relationships';
- const imgs=[['Guardian',d.guardianSignature],['Student',d.studentSignature]];
- // Floating artwork does not consume line height or add paragraphs. The original underscores remain in place.
- const imageRun=(name,id)=>'<w:r><w:drawing><wp:anchor xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="251658240" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="character"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="line"><wp:posOffset>-164000</wp:posOffset></wp:positionV><wp:extent cx="700000" cy="225000"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:wrapNone/><wp:docPr id="'+id+'" name="Waiver'+name+'"/><wp:cNvGraphicFramePr/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="0" name="waiver'+name+'.jpeg"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip xmlns:r="'+ns+'" r:embed="rIdWaiver'+name+'"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="700000" cy="225000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>';
- let replacements=0;
- xml=xml.replace(/<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>/g,p=>{
-  if(!p.includes('家长签字：')||!p.includes('学生签字：'))return p;
-  const match=p.match(/^<w:p>(<w:pPr>[\s\S]*?<\/w:pPr>)(<w:r>(<w:rPr>[\s\S]*?<\/w:rPr>)<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t><\/w:r>)<\/w:p>$/);
-  if(!match)throw Error('附件4签字栏结构与原始模板不一致，已停止生成，避免改动版式');
-  const pPr=match[1],rPr=match[3],raw=match[4],mark1='家长签字：',mark2='学生签字：';
-  const first=raw.indexOf(mark1),second=raw.indexOf(mark2,first+mark1.length);
-  if(first<0||second<0||raw.slice(first+mark1.length,second).indexOf('________')<0||raw.slice(second+mark2.length).indexOf('________')<0)throw Error('附件4原始签字下划线与预期不符');
-  const cut1=first+mark1.length,cut2=second+mark2.length;
-  const fragments=[raw.slice(0,cut1),raw.slice(cut1,cut2),raw.slice(cut2)];
-  const textRun=t=>'<w:r>'+rPr+'<w:t xml:space="preserve">'+t+'</w:t></w:r>';
-  replacements++;
-  return '<w:p>'+pPr+textRun(fragments[0])+imageRun('Guardian',991)+textRun(fragments[1])+imageRun('Student',992)+textRun(fragments[2])+'</w:p>';
- });
- if(replacements!==1)throw Error('附件4签字栏数量异常，已停止导出');
- const date=String(d.waiverSignedAt||'').match(/^(\d{4})-(\d{2})-(\d{2})/);
- if(date)xml=xml.replace('20  年  月  日',date[1]+' 年 '+Number(date[2])+' 月 '+Number(date[3])+' 日');
- for(const [name,src] of imgs){
-  const id='rIdWaiver'+name;
-  if(rel.includes('Id="'+id+'"'))throw Error('附件4签字关系重复');
-  z.file('word/media/waiver'+name+'.jpeg',src.split(',')[1],{base64:true});
-  rel=rel.replace('</Relationships>','<Relationship Id="'+id+'" Type="'+ns+'/image" Target="media/waiver'+name+'.jpeg"/></Relationships>');
+async function signWaiverWord(zip,xml,data){
+ if(!validWaiverImage(data.guardianSignature)||!validWaiverImage(data.studentSignature)||data.guardianSignature===data.studentSignature)return xml;
+ if(!xml.includes('name="WaiverGuardian"')||!xml.includes('name="WaiverStudent"'))throw Error('附件4固定签字栏缺失，请刷新页面');
+ for(const [file,key] of [['word/media/image1.jpg','guardianSignature'],['word/media/image2.jpg','studentSignature']]){
+  if(!zip.file(file))throw Error('附件4'+key+'图片位置缺失，停止下载');
+  zip.file(file,data[key].split(',')[1],{base64:true});
  }
- if(!rel.includes('rIdWaiverGuardian')||!rel.includes('rIdWaiverStudent'))throw Error('附件4签字文件关系写入失败');
- z.file(relpath,rel);
- const contents=z.file('[Content_Types].xml');
- if(!contents)throw Error('附件4文件类型声明缺失');
- let types=await contents.async('string');
- if(!/Extension="jpeg"/i.test(types))types=types.replace('</Types>','<Default Extension="jpeg" ContentType="image/jpeg"/></Types>');
- z.file('[Content_Types].xml',types);
- if(new DOMParser().parseFromString(xml,'application/xml').querySelector('parsererror'))throw Error('附件4签字XML无效');
+ // Only substitute the two fixed-size images. No paragraph, font, position or page-break edits.
  return xml;
 }
-
 function appendWaiverPreview(target,d){
  const h=document.createElement('h3');h.textContent='在线签署记录';target.append(h);for(const [key,label] of [['guardianSignature','家长签字'],['studentSignature','学生签字']]){const p=document.createElement('p');p.textContent=label;target.append(p);if(validWaiverImage(d[key])){const img=document.createElement('img');img.src=d[key];img.alt=label;img.style.cssText='width:240px;max-width:100%;height:auto;border:1px solid #ddd';target.append(img)}else{p.append(document.createTextNode('：未签署'))}}const date=document.createElement('p');date.textContent='提交签署时间（北京时间）：'+(d.waiverSignedAt||'尚未签署');target.append(date);
 }
