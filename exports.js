@@ -20,4 +20,11 @@ async function build5Fallback(){
  sheets.forEach(([name,rows],i)=>{const cols=i===0?'<cols>'+A5_HEADERS.map((_,j)=>`<col min="${j+1}" max="${j+1}" width="${[2,11,14,15,16].includes(j)?25:16}" customWidth="1"/>`).join('')+'</cols>':'';z.file(`xl/worksheets/sheet${i+1}.xml`,`<worksheet xmlns="${ns}">${cols}<sheetData>${rows.map((r,j)=>`<row r="${j+1}">${r.map((v,k)=>`<c r="${String.fromCharCode(65+k)}${j+1}" t="inlineStr"><is><t xml:space="preserve">${xmlEscape(v)}</t></is></c>`).join('')}</row>`).join('')}</sheetData>${i===0?'<mergeCells count="1"><mergeCell ref="A1:Q1"/></mergeCells>':''}</worksheet>`)});
  return z.generateAsync({type:'uint8array',compression:'DEFLATE'});
 }
-async function attachment5File(){if(typeof XLSX==='undefined')return {name:'附件5报名信息汇总表_备用核对稿.xlsx',bytes:await build5Fallback(),mime:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'};return {name:'附件5报名信息汇总表_编码待核对.xls',bytes:await build5(),mime:'application/vnd.ms-excel'}}
+async function attachment5File(){
+ const fallback=async()=>({name:'附件5报名信息汇总表_备用核对稿.xlsx',bytes:await build5Fallback(),mime:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+ if(typeof XLSX==='undefined')return fallback();
+ const response=await fetch('templates/attachment5.xls',{method:'HEAD',cache:'no-store'});
+ if(response.status===404)return fallback();
+ if(!response.ok)throw Error('附件5模板访问失败，请检查网络或联系班主任');
+ return {name:'附件5报名信息汇总表_编码待核对.xls',bytes:await build5(),mime:'application/vnd.ms-excel'};
+}
