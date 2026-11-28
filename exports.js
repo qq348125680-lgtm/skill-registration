@@ -1,9 +1,65 @@
 /* Native DOCX export: original school template, XML-safe substitution. */
 const xmlEscape=s=>String(s??'').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g,'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
-async function fillWord(number,data,photo){const response=await fetch(`templates/attachment${number}.docx`);if(!response.ok)throw Error('无法加载附件'+number);const z=await JSZip.loadAsync(await response.arrayBuffer());let xml=await z.file('word/document.xml').async('string');xml=xml.replace(/\{\{([A-Za-z0-9]+)\}\}/g,(_,key)=>xmlEscape(data[key]));if(new DOMParser().parseFromString(xml,'application/xml').querySelector('parsererror'))throw Error('Word XML无效');if(number===4)xml=await signWaiverWord(z,xml,data);z.file('word/document.xml',xml);if(photo){if(!/^data:image\/jpeg;base64,/.test(photo))throw Error('照片格式错误');const b=photo.split(',')[1];if(atob(b).length>=20000)throw Error('照片超过20KB');z.file('word/media/image1.jpg',b,{base64:true})}return z.generateAsync({type:'uint8array'});}
+function assertOriginalWordLayout(original,modified,number){
+ // The application is a data filler, never a page/table reformatter.
+ const count=(xml,tag)=>(xml.match(new RegExp('<w:'+tag+'(?=[\\s>])','g'))||[]).length;
+ for(const tag of ['p','pPr','tbl','tblPr','tr','trPr','tc','tcPr','sectPr','tblGrid','gridCol']){
+  if(count(original,tag)!==count(modified,tag))throw Error('附件'+number+'原版'+tag+'结构发生变化，已拒绝导出');
+ }
+ const properties=(xml,tag)=>[...xml.matchAll(new RegExp('<w:'+tag+'(?:\\s[^>]*)?>[\\s\\S]*?</w:'+tag+'>','g'))].map(m=>m[0]).join('');
+ for(const tag of ['pPr','tblPr','trPr','tcPr','sectPr']){
+  if(properties(original,tag)!==properties(modified,tag))throw Error('附件'+number+'原版'+tag+'版式发生变化，已拒绝导出');
+ }
+}
+async function fillWord(number,data,photo){
+ if(![2,3,4].includes(number))throw Error('不支持此Word附件编号');
+ const response=await fetch('templates/attachment'+number+'.docx',{cache:'no-store'});
+ if(!response.ok)throw Error('无法加载原版附件'+number);
+ const z=await JSZip.loadAsync(await response.arrayBuffer());
+ const document=z.file('word/document.xml');if(!document)throw Error('附件'+number+'原始Word正文缺失');
+ const original=await document.async('string');
+ let xml=original.replace(/\{\{([A-Za-z0-9]+)\}\}/g,(_,key)=>xmlEscape(data[key]));
+ if(new DOMParser().parseFromString(xml,'application/xml').querySelector('parsererror'))throw Error('Word XML无效');
+ if(number===4)xml=await signWaiverWord(z,xml,data);
+ assertOriginalWordLayout(original,xml,number);
+ z.file('word/document.xml',xml);
+ if(photo){
+  if(!/^data:image\/jpeg;base64,/.test(photo))throw Error('照片格式错误');
+  const b=photo.split(',')[1];if(atob(b).length>=20000)throw Error('照片超过20KB');
+  z.file('word/media/image1.jpg',b,{base64:true});
+ }
+ return z.generateAsync({type:'uint8array'});
+}
 function filePart(s){return String(s??'').replace(/[\\/:*?"<>|\x00-\x1f]/g,'_').slice(0,100)}
 function chineseDate(s,day=true){const m=/^(\d{4})-(\d{2})(?:-(\d{2}))?$/.exec(s||'');return m?`${m[1]}年${Number(m[2])}月${day&&m[3]?Number(m[3])+'日':''}`:s||''}
-async function nativeBundle(output){const fresh=await check(db.from('skill_forms').select('*').order('updated_at',{ascending:false}));const selected=fresh.filter(r=>['approved','locked'].includes(r.status)),a=selected.filter(r=>r.data.choice==='参加考试'),z=attachment5Zip();if(!selected.length)throw Error('暂无已审核记录');validateBatch(selected);const groups=new Map();for(const r of a){const d=r.data;if(!validID(d.id)||!d.photo)throw Error(d.name+'：身份证或照片不完整');const n=filePart(d.name)+'_'+d.id;const values={...d,birth:chineseDate(d.birth),enroll:chineseDate(d.enroll,false)};z.file('附件3考评表/'+n+'.docx',await bundleWord(3,values,d.photo));z.file('电子证件照/'+d.id+'.jpg',Uint8Array.from(atob(d.photo.split(',')[1]),x=>x.charCodeAt(0)));if(!groups.has(d.className))groups.set(d.className,[]);groups.get(d.className).push(d)}for(const [name,list] of groups){for(let i=0;i<list.length;i+=10){const values={className:name,classSize:roster.filter(r=>r.class_name===name).length||'（实填）',count:list.length,total:''};list.slice(i,i+10).forEach((d,j)=>{for(const [k,v] of Object.entries({...d,seq:i+j+1,fee:''}))values[k+(j+1)]=v});z.file(`附件2班级汇总/${filePart(name)}_${i/10+1}.docx`,await bundleWord(2,values))}}for(const r of selected.filter(r=>r.data.choice==='自愿放弃'))z.file('附件4告知书/'+filePart(r.data.name)+'_'+filePart(r.data.id)+'.docx',await bundleWord(4,r.data));if(a.length){const f=await attachment5File(a);z.file(f.name,f.bytes);}const counts={roster:roster.length,submitted:fresh.length,approved:selected.length,participants:a.length,waived:selected.filter(r=>r.data.choice==='自愿放弃').length,exempt:selected.filter(r=>r.data.choice==='已有证书免申报').length};const records=roster.map(x=>{const r=fresh.find(y=>y.uid===x.uid);return [x.name,x.student_no,x.class_name,r?.data.choice||'',r?.status||'未提交']});const safeCell=v=>'"'+String(v??'').replace(/^[\s]*[=+@-]/,m=>"'"+m).replaceAll('"','""')+'"';z.file('内部核对/全班报名状态.csv','\uFEFF'+[['姓名','学籍号','班级','报名意向','审核状态'],...records].map(r=>r.map(safeCell).join(',')).join('\r\n'));z.file('内部核对/人数核对.txt',`班级人数：${counts.roster}\n已提交：${counts.submitted}\n未提交：${counts.roster-counts.submitted}\n已审核或锁定：${counts.approved}\n待处理：${counts.submitted-counts.approved}\n已审核参加：${counts.participants}\n已审核放弃：${counts.waived}\n已审核免申报：${counts.exempt}\n仅供班主任内部核对；未审核记录不进入正式附件。`);z.file('打印说明.txt','附件3每人打印两份；附件2每10人一页，各页显示同一班级总人数；本次不涉及缴费，原表费用栏留空；线下签字及盖章；附件4家长和学生本人签字。附件5字段编码尚未确认，不可直接正式申报。所有材料须复核。');showMaterialSave(output,new Blob([await z.generateAsync()],{type:'application/zip'}),'职业技能认定_整班报名材料.zip')}
+async function nativeBundle(output){const fresh=await check(db.from('skill_forms').select('*').order('updated_at',{ascending:false}));const selected=fresh.filter(r=>['approved','locked'].includes(r.status)),a=selected.filter(r=>r.data.choice==='参加考试'),z=attachment5Zip();if(!selected.length)throw Error('暂无已审核记录');validateBatch(selected);const groups=new Map();for(const r of a){const d=r.data;if(!validID(d.id)||!d.photo)throw Error(d.name+'：身份证或照片不完整');const n=filePart(d.name)+'_'+d.id;const values={...d,birth:chineseDate(d.birth),enroll:chineseDate(d.enroll,false)};z.file('附件3考评表/'+n+'.docx',await bundleWord(3,values,d.photo));z.file('电子证件照/'+d.id+'.jpg',Uint8Array.from(atob(d.photo.split(',')[1]),x=>x.charCodeAt(0)));if(!groups.has(d.className))groups.set(d.className,[]);groups.get(d.className).push(d)}for(const [name,list] of groups){for(let i=0;i<list.length;i+=10){const values={className:name,classSize:roster.filter(r=>r.class_name===name).length||'（实填）',count:list.length,total:''};list.slice(i,i+10).forEach((d,j)=>{for(const [k,v] of Object.entries({...d,seq:i+j+1,fee:''}))values[k+(j+1)]=v});z.file(`附件2班级汇总/${filePart(name)}_${i/10+1}.docx`,await bundleWord(2,values))}}for(const r of selected.filter(r=>r.data.choice==='自愿放弃'))z.file('附件4告知书/'+filePart(r.data.name)+'_'+filePart(r.data.id)+'.docx',await bundleWord(4,r.data));if(a.length){const f=await attachment5File(a);z.file(f.name,f.bytes);}const counts={roster:roster.length,submitted:fresh.length,approved:selected.length,participants:a.length,waived:selected.filter(r=>r.data.choice==='自愿放弃').length,exempt:selected.filter(r=>r.data.choice==='已有证书免申报').length};const records=roster.map(x=>{const r=fresh.find(y=>y.uid===x.uid);return [x.name,x.student_no,x.class_name,r?.data.choice||'',r?.status||'未提交']});const safeCell=v=>'"'+String(v??'').replace(/^[\s]*[=+@-]/,m=>"'"+m).replaceAll('"','""')+'"';z.file('内部核对/全班报名状态.csv','\uFEFF'+[['姓名','学籍号','班级','报名意向','审核状态'],...records].map(r=>r.map(safeCell).join(',')).join('\r\n'));z.file('内部核对/人数核对.txt',`班级人数：${counts.roster}\n已提交：${counts.submitted}\n未提交：${counts.roster-counts.submitted}\n已审核或锁定：${counts.approved}\n待处理：${counts.submitted-counts.approved}\n已审核参加：${counts.participants}\n已审核放弃：${counts.waived}\n已审核免申报：${counts.exempt}\n仅供班主任内部核对；未审核记录不进入正式附件。`);await addOriginalTemplatesToZip(z);z.file('打印说明.txt','附件3每人打印两份；附件2每10人一页，各页显示同一班级总人数；本次不涉及缴费，原表费用栏留空；线下签字及盖章；附件4家长和学生本人签字。附件5字段编码尚未确认，不可直接正式申报。所有材料须复核。');showMaterialSave(output,new Blob([await z.generateAsync()],{type:'application/zip'}),'职业技能认定_整班报名材料.zip')}
+
+const ORIGINAL_TEMPLATES=[{number:2,ext:'docx'},{number:3,ext:'docx'},{number:4,ext:'docx'},{number:5,ext:'xls'}];
+async function fetchOriginalTemplate(number,ext){
+ const response=await fetch('templates/attachment'+number+'.'+ext,{cache:'no-store'});
+ if(!response.ok)throw Error('学校原始附件'+number+'模板加载失败');
+ const bytes=new Uint8Array(await response.arrayBuffer());
+ if(number===5){const magic=[0xd0,0xcf,0x11,0xe0,0xa1,0xb1,0x1a,0xe1];if(!magic.every((v,i)=>bytes[i]===v))throw Error('原始附件5文件不是有效的XLS二进制模板');}
+ else if(!(bytes[0]===0x50&&bytes[1]===0x4b))throw Error('原始附件'+number+'不是DOCX文件');
+ return bytes;
+}
+async function addOriginalTemplatesToZip(zip){
+ for(const {number,ext} of ORIGINAL_TEMPLATES){const bytes=await fetchOriginalTemplate(number,ext);zip.file('原始空白模板/附件'+number+'_原件.'+ext,bytes);}
+}
+async function downloadOriginalTemplates(){
+ if(member.role!=='teacher')throw Error('仅班主任可下载原始模板');
+ const box=$('originalTemplatesResult'),btn=$('originalTemplates');btn.disabled=true;box.textContent='正在读取学校原始附件…';
+ try{const zip=attachment5Zip();await addOriginalTemplatesToZip(zip);showMaterialSave(box,new Blob([await zip.generateAsync()],{type:'application/zip'}),'附件2至5_学校原始空白模板.zip')}
+ catch(e){box.textContent='原始模板下载失败：'+(e.message||String(e));}
+ finally{btn.disabled=false;}
+}
+async function downloadOriginal5(){
+ if(member.role!=='teacher')throw Error('仅班主任可下载原始附件5');
+ const box=$('original5Result'),btn=$('original5');btn.disabled=true;box.textContent='正在读取原版XLS文件…';
+ try{const bytes=await fetchOriginalTemplate(5,'xls');showMaterialSave(box,new Blob([bytes],{type:'application/vnd.ms-excel'}),'附件5_学校原始空白模板_未填数据.xls')}
+ catch(e){box.textContent='原版XLS下载失败：'+(e.message||String(e));}
+ finally{btn.disabled=false;}
+}
 
 function attachment5Row(d){const date=v=>String(v??'').replace(/-/g,'');return [d.name,'1',String(d.id??''),d.gender==='男'?'1':d.gender==='女'?'2':'',date(d.birth),d.nationCode,d.eduCode,d.homeProvince,d.homeCity,d.province,d.city,String(d.phone??''),date(d.enroll),date(d.graduate),d.department,d.major,d.email]}
 
