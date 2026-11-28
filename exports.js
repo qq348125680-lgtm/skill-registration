@@ -13,9 +13,9 @@ function assertOriginalWordLayout(original,modified,number){
 }
 async function fillWord(number,data,photo){
  if(![2,3,4].includes(number))throw Error('不支持此Word附件编号');
- const response=await fetch(number===4?'templates/attachment4_school.docx':'templates/attachment'+number+'.docx',{cache:'no-store'});
+ const response=await fetch(number===4?'templates/attachment4_school_nobox.b64':'templates/attachment'+number+'.docx',{cache:'no-store'});
  if(!response.ok)throw Error('无法加载原版附件'+number);
- const z=await JSZip.loadAsync(await response.arrayBuffer());
+ const z=number===4?await JSZip.loadAsync((await response.text()).trim(),{base64:true}):await JSZip.loadAsync(await response.arrayBuffer());
  const document=z.file('word/document.xml');if(!document)throw Error('附件'+number+'原始Word正文缺失');
  const original=await document.async('string');
  const date=String(data.waiverSignedAt||'').match(/^(\d{4})-(\d{2})-(\d{2})/);const payload=number===4?{...data,waiverDate:date?date[1]+'年'+Number(date[2])+'月'+Number(date[3])+'日':'____年__月__日'}:data;let xml=original.replace(/\{\{([A-Za-z0-9]+)\}\}/g,(_,key)=>xmlEscape(payload[key]));
