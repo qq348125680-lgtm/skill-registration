@@ -14,6 +14,8 @@ function renderActiveCaptcha(){
  }catch(e){msg('人机验证组件初始化失败：'+e.message);}
 }
 function initCaptcha(){
+ if(CONFIG.captchaEnabled===false){for(const role of ['student','teacher']){const host=document.getElementById('captcha-'+role);host.hidden=true;}return;}
+
  const key=CONFIG.captchaSiteKey;
  if(!key||key.startsWith('YOUR_'))throw Error('未配置人机验证站点密钥，请先完成部署配置。');
  for(const role of ['student','teacher']){
@@ -27,5 +29,5 @@ function initCaptcha(){
  document.head.appendChild(script);
  setTimeout(()=>{if(!captchaReady)msg('人机验证加载超时，请检查网络或关闭拦截扩展后刷新。');},20000);
 }
-function requireCaptcha(role){const token=captchaState[role].token;if(!token)throw Error('请先完成人机验证，再登录。');return token;}
-function resetCaptcha(role){const state=captchaState[role];state.token='';if(state.id!==undefined)window.turnstile?.reset(state.id);}
+function requireCaptcha(role){if(CONFIG.captchaEnabled===false)return undefined;const token=captchaState[role].token;if(!token)throw Error('请先完成人机验证，再登录。');return token;}
+function resetCaptcha(role){if(CONFIG.captchaEnabled===false)return;const state=captchaState[role];state.token='';if(state.id!==undefined)window.turnstile?.reset(state.id);}
