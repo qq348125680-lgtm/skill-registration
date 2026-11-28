@@ -21,14 +21,27 @@ async function build5Fallback(data=participants()){
  return z.generateAsync({type:'uint8array',compression:'DEFLATE'});
 }
 async function attachment5File(selected=participants()){
+ if(!selected.length)throw Error('暂无已审核通过且参加考试的学生，请先审核报名资料');
+ validateBatch(selected);
  const fallback=async()=>({name:'附件5报名信息汇总表_备用核对稿.xlsx',bytes:await build5Fallback(selected),mime:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
  if(typeof XLSX==='undefined')return fallback();
+ try{
  const response=await fetch('templates/attachment5.xls',{method:'HEAD',cache:'no-store'});
- if(response.status===404)return fallback();
- if(!response.ok)throw Error('附件5模板访问失败，请检查网络或联系班主任');
+ if(!response.ok)return fallback();
  return {name:'附件5报名信息汇总表_编码待核对.xls',bytes:await build5(selected),mime:'application/vnd.ms-excel'};
+ }catch(e){console.warn('原始附件5模板不可用，改用核对稿');return fallback();}
 }
 
+async function exportRegistrationInfo(){
+ if(member.role!=='teacher')throw Error('仅班主任可下载全班核对信息');
+ const fresh=await check(db.from('skill_forms').select('*').order('updated_at',{ascending:false}));
+ if(!fresh.length)throw Error('暂无已提交的报名信息');
+ const columns=fields.map(([k,label])=>[k,label]);
+ const state={submitted:'待审核',returned:'已退回',approved:'已审核',locked:'已锁定'};
+ const header=['审核状态',...columns.map(x=>x[1])];
+ const data=fresh.map(r=>[state[r.status]||r.status,...columns.map(([k])=>String(r.data?.[k]??''))]);
+ rosterCSV([header,...data],'全班已提交报名信息_内部核对.csv');
+}
 async function downloadMaterialCategory(kind){
  if(!['assessment','waiver','photos'].includes(kind))throw Error('未知材料类别');
  const selected=kind==='waiver'?approved().filter(r=>r.data.choice==='自愿放弃'):participants();
