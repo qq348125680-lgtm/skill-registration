@@ -53,6 +53,43 @@ async function ensureAttachment2Footer(zip,xml){
  if(!pattern.test(xml))throw Error('附件2原始页面布局缺失');
  return xml.replace(pattern,m=>m+'<w:footerReference w:type="default" r:id="'+id+'"/>');
 }
+async function embedAttachment2Signatures(zip,xml,data){
+ const relpath='word/_rels/document.xml.rels',relfile=zip.file(relpath);
+ if(!relfile)throw Error('附件2缺少原始图片关系文件');
+ let rel=await relfile.async('string');
+ const ns='http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+ let found=0,images=0;
+ xml=xml.replace(/<w:r(?:\s[^>]*)?>[\s\S]*?<\/w:r>/g,run=>{
+  const matched=run.match(/<w:t(?:\s[^>]*)?>\{\{signature([1-9][0-9]*)\}\}<\/w:t>/);
+  if(!matched)return run;
+  found++;
+  const n=Number(matched[1]),image=data['signature'+n];
+  if(!image)return run; // existing text substitution leaves unsigned cell blank
+  if(!validWaiverImage(image))throw Error('附件2第'+n+'位学生签字图片无效，已停止生成');
+  if(n>ATTACHMENT2_PAGE_SIZE)throw Error('附件2签字行数超出页面容量');
+  images++;
+  const id='rIdAttachment2Signature'+n;
+  const path='word/media/attachment2_personal_'+n+'.jpeg';
+  if(rel.includes('Id="'+id+'"'))throw Error('附件2签字图片关系重复');
+  zip.file(path,image.split(',')[1],{base64:true});
+  rel=rel.replace('</Relationships>','<Relationship Id="'+id+'" Type="'+ns+'/image" Target="media/attachment2_personal_'+n+'.jpeg"/></Relationships>');
+  const originalStyle=run.match(/<w:rPr>[\s\S]*?<\/w:rPr>/)?.[0]||'';
+  const drawing='<w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" distT="0" distB="0" distL="0" distR="0"><wp:extent cx="1220000" cy="420000"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:docPr id="'+(1300+n)+'" name="Attachment2PersonalSignature'+n+'"/><wp:cNvGraphicFramePr/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="0" name="attachment2_personal_'+n+'.jpeg"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip xmlns:r="'+ns+'" r:embed="'+id+'"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1220000" cy="420000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing>';
+  return '<w:r>'+originalStyle+drawing+'</w:r>';
+ });
+ const expected=Object.keys(data).filter(k=>/^seq[1-9][0-9]*$/.test(k)&&String(data[k]??'').trim()).length;
+ if(found!==expected)throw Error('附件2签字列结构数量异常，已拒绝生成');
+ if(images){
+  if(!rel.includes('Id="rIdAttachment2Signature1"')&&images===0)throw Error('附件2图片关系写入失败');
+  zip.file(relpath,rel);
+  const path='[Content_Types].xml',file=zip.file(path);
+  if(!file)throw Error('附件2缺少文件类型定义');
+  let types=await file.async('string');
+  if(!/Extension="jpeg"/i.test(types))types=types.replace('</Types>','<Default Extension="jpeg" ContentType="image/jpeg"/></Types>');
+  zip.file(path,types);
+ }
+ return xml;
+}
 async function fillWord(number,data,photo){
  if(![2,3,4].includes(number))throw Error('不支持此Word附件编号');
  const response=await fetch(number===4?'templates/attachment4_school_nobox.b64':'templates/attachment'+number+'.docx',{cache:'no-store'});
@@ -61,7 +98,7 @@ async function fillWord(number,data,photo){
  const document=z.file('word/document.xml');if(!document)throw Error('附件'+number+'原始Word正文缺失');
  const original=await document.async('string');
  const structuralBaseline=number===2?await ensureAttachment2Footer(z,prepareAttachment2Page(original,data)):original;
- const date=String(data.waiverSignedAt||'').match(/^(\d{4})-(\d{2})-(\d{2})/);const payload=number===4?{...data,waiverDate:date?date[1]+'年'+Number(date[2])+'月'+Number(date[3])+'日':'____年__月__日'}:data;let xml=structuralBaseline.replace(/\{\{([A-Za-z0-9]+)\}\}/g,(_,key)=>xmlEscape(payload[key]));
+ const date=String(data.waiverSignedAt||'').match(/^(\d{4})-(\d{2})-(\d{2})/);const payload=number===4?{...data,waiverDate:date?date[1]+'年'+Number(date[2])+'月'+Number(date[3])+'日':'____年__月__日'}:data;const withSignatures=number===2?await embedAttachment2Signatures(z,structuralBaseline,data):structuralBaseline;let xml=withSignatures.replace(/\{\{([A-Za-z0-9]+)\}\}/g,(_,key)=>xmlEscape(payload[key]));
  if(new DOMParser().parseFromString(xml,'application/xml').querySelector('parsererror'))throw Error('Word XML无效');
  if(number===4)xml=await signWaiverWord(z,xml,data);
  assertOriginalWordLayout(structuralBaseline,xml,number);
@@ -75,7 +112,7 @@ async function fillWord(number,data,photo){
 }
 function filePart(s){return String(s??'').replace(/[\\/:*?"<>|\x00-\x1f]/g,'_').slice(0,100)}
 function chineseDate(s,day=true){const m=/^(\d{4})-(\d{2})(?:-(\d{2}))?$/.exec(s||'');return m?`${m[1]}年${Number(m[2])}月${day&&m[3]?Number(m[3])+'日':''}`:s||''}
-async function nativeBundle(output){const fresh=await check(db.from('skill_forms').select('*').order('updated_at',{ascending:false}));const selected=fresh.filter(r=>['approved','locked'].includes(r.status)),a=selected.filter(r=>r.data.choice==='参加考试'),z=attachment5Zip();if(!selected.length)throw Error('暂无已审核记录');validateBatch(selected);const groups=new Map();for(const r of a){const d=r.data;if(!validID(d.id)||!d.photo)throw Error(d.name+'：身份证或照片不完整');const n=filePart(d.name)+'_'+d.id;const values={...d,birth:chineseDate(d.birth),enroll:chineseDate(d.enroll,false)};z.file('附件3考评表/'+n+'.docx',await bundleWord(3,values,d.photo));z.file('电子证件照/'+d.id+'.jpg',Uint8Array.from(atob(d.photo.split(',')[1]),x=>x.charCodeAt(0)));if(!groups.has(d.className))groups.set(d.className,[]);groups.get(d.className).push(d)}for(const [name,list] of groups){for(let i=0;i<list.length;i+=ATTACHMENT2_PAGE_SIZE){const values={className:name,classSize:roster.filter(r=>r.class_name===name).length||'（实填）',count:list.length,total:''};list.slice(i,i+ATTACHMENT2_PAGE_SIZE).forEach((d,j)=>{for(const [k,v] of Object.entries({...d,seq:i+j+1,fee:''}))values[k+(j+1)]=v});z.file(`附件2班级汇总/${filePart(name)}_${Math.floor(i/ATTACHMENT2_PAGE_SIZE)+1}.docx`,await bundleWord(2,values))}}for(const r of selected.filter(r=>r.data.choice==='自愿放弃'))z.file('附件4告知书/'+filePart(r.data.name)+'_'+filePart(r.data.id)+'.docx',await bundleWord(4,r.data));if(a.length){const f=await attachment5File(a);z.file(f.name,f.bytes);}const counts={roster:roster.length,submitted:fresh.length,approved:selected.length,participants:a.length,waived:selected.filter(r=>r.data.choice==='自愿放弃').length,exempt:selected.filter(r=>r.data.choice==='已有证书免申报').length};const records=roster.map(x=>{const r=fresh.find(y=>y.uid===x.uid);return [x.name,x.student_no,x.class_name,r?.data.choice||'',r?.status||'未提交']});const safeCell=v=>'"'+String(v??'').replace(/^[\s]*[=+@-]/,m=>"'"+m).replaceAll('"','""')+'"';z.file('内部核对/全班报名状态.csv','\uFEFF'+[['姓名','学籍号','班级','报名意向','审核状态'],...records].map(r=>r.map(safeCell).join(',')).join('\r\n'));z.file('内部核对/人数核对.txt',`班级人数：${counts.roster}\n已提交：${counts.submitted}\n未提交：${counts.roster-counts.submitted}\n已审核或锁定：${counts.approved}\n待处理：${counts.submitted-counts.approved}\n已审核参加：${counts.participants}\n已审核放弃：${counts.waived}\n已审核免申报：${counts.exempt}\n仅供班主任内部核对；未审核记录不进入正式附件。`);await addOriginalTemplatesToZip(z);z.file('打印说明.txt','附件3每人打印两份；附件2每6人一页，自动去掉空白学生行，各页显示同一班级总人数；本次不涉及缴费，原表费用栏留空；线下签字及盖章；附件4家长和学生本人签字。附件5字段编码尚未确认，不可直接正式申报。所有材料须复核。');showMaterialSave(output,new Blob([await z.generateAsync()],{type:'application/zip'}),'职业技能认定_整班报名材料.zip')}
+async function nativeBundle(output){const fresh=await check(db.from('skill_forms').select('*').order('updated_at',{ascending:false}));const selected=fresh.filter(r=>['approved','locked'].includes(r.status)),a=selected.filter(r=>r.data.choice==='参加考试'),z=attachment5Zip();if(!selected.length)throw Error('暂无已审核记录');validateBatch(selected);const attachment2Signatures=await fetchAttachment2Signatures(a.map(r=>r.uid));const missingAttachment2=a.filter(r=>!attachment2SignatureOK(attachment2Signatures.get(r.uid)?.signature_data));const groups=new Map();for(const r of a){const d=r.data;if(!validID(d.id)||!d.photo)throw Error(d.name+'：身份证或照片不完整');const n=filePart(d.name)+'_'+d.id;const values={...d,birth:chineseDate(d.birth),enroll:chineseDate(d.enroll,false)};z.file('附件3考评表/'+n+'.docx',await bundleWord(3,values,d.photo));z.file('电子证件照/'+d.id+'.jpg',Uint8Array.from(atob(d.photo.split(',')[1]),x=>x.charCodeAt(0)));if(!groups.has(d.className))groups.set(d.className,[]);groups.get(d.className).push({...d,signature:attachment2Signatures.get(r.uid)?.signature_data||''})}for(const [name,list] of groups){for(let i=0;i<list.length;i+=ATTACHMENT2_PAGE_SIZE){const values={className:name,classSize:roster.filter(r=>r.class_name===name).length||'（实填）',count:list.length,total:''};list.slice(i,i+ATTACHMENT2_PAGE_SIZE).forEach((d,j)=>{for(const [k,v] of Object.entries({...d,seq:i+j+1,fee:''}))values[k+(j+1)]=v});z.file(`附件2班级汇总/${filePart(name)}_${Math.floor(i/ATTACHMENT2_PAGE_SIZE)+1}.docx`,await bundleWord(2,values))}}for(const r of selected.filter(r=>r.data.choice==='自愿放弃'))z.file('附件4告知书/'+filePart(r.data.name)+'_'+filePart(r.data.id)+'.docx',await bundleWord(4,r.data));if(a.length){const f=await attachment5File(a);z.file(f.name,f.bytes);}if(missingAttachment2.length)z.file('附件2_待本人补签名单.txt','以下学生尚未完成附件2本人签字，汇总表签字栏保持空白，请通知本人补签后重新导出：\n'+missingAttachment2.map(r=>r.data.name+'（'+r.data.className+'）').join('\n'));const counts={roster:roster.length,submitted:fresh.length,approved:selected.length,participants:a.length,waived:selected.filter(r=>r.data.choice==='自愿放弃').length,exempt:selected.filter(r=>r.data.choice==='已有证书免申报').length};const records=roster.map(x=>{const r=fresh.find(y=>y.uid===x.uid);return [x.name,x.student_no,x.class_name,r?.data.choice||'',r?.status||'未提交']});const safeCell=v=>'"'+String(v??'').replace(/^[\s]*[=+@-]/,m=>"'"+m).replaceAll('"','""')+'"';z.file('内部核对/全班报名状态.csv','\uFEFF'+[['姓名','学籍号','班级','报名意向','审核状态'],...records].map(r=>r.map(safeCell).join(',')).join('\r\n'));z.file('内部核对/人数核对.txt',`班级人数：${counts.roster}\n已提交：${counts.submitted}\n未提交：${counts.roster-counts.submitted}\n已审核或锁定：${counts.approved}\n待处理：${counts.submitted-counts.approved}\n已审核参加：${counts.participants}\n已审核放弃：${counts.waived}\n已审核免申报：${counts.exempt}\n仅供班主任内部核对；未审核记录不进入正式附件。`);await addOriginalTemplatesToZip(z);z.file('打印说明.txt','附件3每人打印两份；附件2每6人一页，自动去掉空白学生行，各页显示同一班级总人数；本次不涉及缴费，原表费用栏留空；线下签字及盖章；附件4家长和学生本人签字。附件5字段编码尚未确认，不可直接正式申报。所有材料须复核。');showMaterialSave(output,new Blob([await z.generateAsync()],{type:'application/zip'}),'职业技能认定_整班报名材料.zip')}
 
 const ORIGINAL_TEMPLATES=[{number:2,ext:'docx'},{number:3,ext:'docx'},{number:4,ext:'docx',schoolCopy:true},{number:5,ext:'xls'}];
 async function fetchOriginalTemplate(number,ext){
@@ -242,7 +279,7 @@ async function personalMaterial(r,kind){
  if(kind==='5')validateAttachment5([r]);else validateReview(r);
  const d=r.data,n=filePart(d.name),word='application/vnd.openxmlformats-officedocument.wordprocessingml.document';
  if(d.choice==='参加考试'){
-  if(kind==='2'){const values={className:d.className,classSize:roster.length,count:1,total:''};for(const [k,v] of Object.entries({...d,seq:1,fee:''}))values[k+'1']=v;return {name:'附件2_个人申报汇总_'+n+'.docx',bytes:await fillWord(2,values),mime:word};}
+  if(kind==='2'){const signatures=await fetchAttachment2Signatures([r.uid]);const values={className:d.className,classSize:roster.length,count:1,total:''};for(const [k,v] of Object.entries({...d,seq:1,fee:'',signature:signatures.get(r.uid)?.signature_data||''}))values[k+'1']=v;return {name:'附件2_个人申报汇总_'+n+'.docx',bytes:await fillWord(2,values),mime:word};}
   if(kind==='3')return {name:'附件3_考评表_'+n+'.docx',bytes:await fillWord(3,{...d,birth:chineseDate(d.birth),enroll:chineseDate(d.enroll,false)},d.photo),mime:word};
   if(kind==='5'){const file=await attachment5File([r]);return {...file,name:file.name.replace(/(\.[^.]+)$/,'_'+n+'$1')};}
   if(kind==='photo')return {name:d.id+'.jpg',bytes:Uint8Array.from(atob(d.photo.split(',')[1]),x=>x.charCodeAt(0)),mime:'image/jpeg'};
